@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="mn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>EasyMAX — Чиний анимэ. Нэг дор.</title>
+<meta name="description" content="EasyMAX дээр анимэ хайж, ангиа сонгон үзэхийг 24 секундэд харуулъя.">
+<meta property="og:title" content="EasyMAX — Чиний анимэ. Нэг дор.">
+<meta property="og:image" content="https://noirturuu67.github.io/EasyMAX/social.jpg">
+<meta property="og:url" content="https://noirturuu67.github.io/EasyMAX/">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="mark.svg">
+<style>
+* {box-sizing:border-box}
+:root {color-scheme:dark;--paper:#fcf8ff;--muted:#c1b9c8;--rose:#ffbad7}
+body {margin:0;background:#100d14;color:var(--paper);font:16px/1.4 Arial,sans-serif}
+main {width:min(92%,1180px,max(700px,calc((100svh - 228px)*16/9)));margin:auto}
+header,footer,nav,h1,.action,#play {display:flex;align-items:center}
+header,footer {justify-content:space-between;gap:12px;padding:20px 0}
+h1 {margin:0;letter-spacing:-.065em;font-size:clamp(22px,3vw,30px);gap:.18em}
+h1 img {width:1.04em}
+nav {gap:clamp(14px,3vw,32px)}
+a,button {font:inherit;color:inherit;cursor:pointer;text-decoration:none;touch-action:manipulation}
+a:hover {text-decoration:underline;text-underline-offset:4px}
+a:focus-visible,button:focus-visible,video:focus-visible {outline:3px solid var(--rose);outline-offset:4px}
+button {background:none;border:0;padding:0}
+nav a {font-size:15px}
+.action {background:var(--paper);color:#18131b;font-weight:bold;padding:10px 19px;border-radius:30px}
+.action:hover {background:var(--rose);text-decoration:none}
+#screen {position:relative;aspect-ratio:16/9;isolation:isolate}
+#screen::before {content:"";position:absolute;inset:6% 2%;background:center/cover url(poster.webp);filter:blur(55px);opacity:.34;z-index:-1}
+video {width:100%;height:100%;display:block;border-radius:14px;background:#000}
+#play {position:absolute;inset:0;width:max-content;height:max-content;margin:auto;gap:12px;color:#120e14;background:#fff9;backdrop-filter:blur(22px) saturate(1.5);border:1px solid #fffd;padding:16px 26px;border-radius:40px;box-shadow:0 4px 24px #0003;font-weight:bold}
+#play[hidden] {display:none}
+#play:hover {background:var(--paper)}
+#play span {font-weight:400;font-variant-numeric:tabular-nums}
+#scenes {display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-top:18px}
+#scenes button {text-align:left;color:var(--muted);font-size:14px;border-radius:6px}
+#scenes button::before {content:"";display:block;aspect-ratio:3.1;border-radius:6px;background:url(scenes.webp) var(--x) 50%/500% auto;margin-bottom:8px;opacity:.67}
+#scenes button:hover,#scenes [aria-current] {color:var(--paper)}
+#scenes button:hover::before,#scenes [aria-current]::before {opacity:1}
+#scenes [aria-current]::before {box-shadow:0 0 0 2px var(--rose)}
+time {font-variant-numeric:tabular-nums;margin-right:7px;opacity:.82}
+footer {color:var(--muted);font-size:14px;flex-wrap:wrap}
+footer a {color:var(--paper)}
+@media(prefers-reduced-motion:no-preference){
+ #play,#scenes button::before,.action {transition:background-color .22s, opacity .22s, transform .22s}
+ #play:hover {transform:scale(1.045)}
+ #scenes button:hover::before {transform:translateY(-2px)}
+}
+@media(max-width:760px){
+ main {width:94%}
+ header {padding:16px 0}
+ nav a {font-size:14px}
+ .action {padding:9px 14px}
+ #play {padding:11px 18px;font-size:14px}
+ #scenes {gap:6px}
+ #scenes button {font-size:12px;text-align:center}
+ #scenes button::before {aspect-ratio:1.78}
+ time {display:block;margin:0}
+}
+@media(max-width:530px){
+ main {width:92%}
+ #scenes {grid-template-columns:1fr;gap:10px}
+ #scenes button {display:flex;align-items:center;font-size:15px;gap:16px}
+ #scenes button::before {width:24%;margin:0}
+ footer {font-size:13px}
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+<h1><img alt="" src="mark.svg">EasyMAX</h1>
+<nav><a href="https://github.com/NoirTuruu67/EasyMAX">GitHub</a>
+<a class="action" href="https://github.com/NoirTuruu67/EasyMAX#install">Суулгах</a></nav>
+</header>
+<div id="screen">
+<video poster="poster.webp" src="launch.mp4" controls playsinline preload="metadata" aria-label="EasyMAX танилцуулга, 24 секунд">
+<a href="launch.mp4">Бичлэг татах</a>
+</video>
+<button id="play" hidden><svg aria-hidden="true" width="16" height="18" viewBox="0 0 16 18"><path d="M1 2Q1 0 3 1L15 8Q16 9 15 10L3 17Q1 18 1 16Z" fill="currentColor"/></svg>Тоглуулах <span>0:24</span></button>
+</div>
+<div id="scenes" aria-label="Бичлэгийн хэсгүүд" role="group" hidden></div>
+<footer><span>Чиний анимэ. Нэг дор.</span><a href="https://github.com/NoirTuruu67/EasyMAX/releases/download/v7.0.0/EasyMAX-Launch-1080p.mp4">1080p татах ↓</a></footer>
+</main>
+<script>
+const video = document.querySelector('video')
+const play = document.querySelector('#play')
+const strip = document.querySelector('#scenes')
+const chapters = [[0,'Эхлэл'],[3.7,'Каталог'],[8.2,'Хайлт'],[11.5,'Анги сонгох'],[18,'Загвар']]
+function start(at) {
+  video.controls = true
+  play.hidden = true
+  if (at !== undefined) video.currentTime = at
+  video.play().catch(() => {video.controls = true})
+}
+const buttons = chapters.map(([t,name], i) => {
+  const btn = document.createElement('button')
+  const stamp = document.createElement('time')
+  stamp.textContent = '0:' + String(Math.floor(t)).padStart(2,'0')
+  stamp.dateTime = 'PT' + t + 'S'
+  btn.append(stamp, name)
+  btn.style.setProperty('--x', i * 25 + '%')
+  btn.onclick = () => start(t)
+  strip.append(btn)
+  return btn
+})
+function progress() {
+  const current = chapters.findLastIndex(([t]) => video.currentTime >= t)
+  buttons.forEach((el,i) => i === current ? el.setAttribute('aria-current','step') : el.removeAttribute('aria-current'))
+}
+strip.hidden = false
+play.hidden = false
+video.controls = false
+progress()
+play.onclick = () => {start(0); video.focus()}
+video.addEventListener('click', () => {if (!video.controls) start(0)})
+video.addEventListener('play', () => {video.controls = true; play.hidden = true})
+video.addEventListener('timeupdate', progress)
+video.addEventListener('ended', () => {video.controls = false; play.hidden = false})
+video.addEventListener('error', () => {play.hidden = true; video.controls = true})
+</script>
+</body>
+</html>
