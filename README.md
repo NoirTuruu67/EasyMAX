@@ -1,7 +1,4 @@
-<a href="https://noirturuu67.github.io/EasyMAX/"><picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="./docs/social.jpg">
-  <img alt="EasyMAX — Чиний анимэ. Нэг дор. 24 секундын танилцуулга үзэх" src="./media/launch.webp" width="100%">
-</picture></a>
+<a href="https://noirturuu67.github.io/EasyMAX/"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./docs/social.jpg"><img alt="EasyMAX — Чиний анимэ. Нэг дор. 24 секундын танилцуулга үзэх" src="./media/launch.webp" width="100%"></picture></a>
 
 <p align="center">
   <a href="https://raw.githubusercontent.com/NoirTuruu67/EasyMAX/main/animax-player.user.js"><b>EasyMAX суулгах</b></a>　 ·
