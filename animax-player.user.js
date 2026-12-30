@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EasyMAX
 // @namespace    https://animax.mn/
-// @version      7.1.0
+// @version      7.1.1
 // @description  Playmax one-click playback, automatic episode import, bookmarks and resume.
 // @match        *://animax.mn/*
 // @match        https://playmax.mn/*
@@ -615,6 +615,12 @@
       .pm-picture {display:grid;place-items:center;position:relative;overflow:hidden;border-radius:var(--radius);aspect-ratio:2/3;background:var(--soft)}
       .pm-picture .cover {width:100%;height:100%;font-size:48px}
       .pm-picture img {position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transition:transform .24s var(--ease)}
+      .pm-picture.ready {background:#11131b;isolation:isolate}
+      .pm-picture.ready .cover {visibility:hidden}
+      .pm-picture.wide::before {content:"";position:absolute;inset:-14%;background:var(--backdrop) center/cover;
+        filter:blur(15px) brightness(.62) saturate(1.18);pointer-events:none}
+      .pm-picture.wide img {object-fit:contain}
+      .pm-picture img:not([data-loaded]),.cover img:not([data-loaded]) {opacity:0}
       .pm-show:hover img {transform:scale(1.035)}
       .pm-show strong {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin-top:10px;font-size:15px;overflow-wrap:anywhere}
       .pm-show small {display:block;font-size:13px;color:var(--sub);margin-top:5px;font-weight:450}
@@ -1313,16 +1319,7 @@
     tile.setAttribute('aria-hidden','true');
     let hash = 0;
     for (const letter of name) hash = (hash * 31 + letter.codePointAt(0)) >>> 0;
-    const artPath = local && pm?.art(name);
-    if (artPath) {
-      const image = document.createElement('img');
-      image.alt = '';
-      image.loading = 'lazy';
-      image.referrerPolicy = 'no-referrer';
-      image.onerror = ()=>image.remove();
-      image.src = artPath;
-      tile.append(image);
-    }
+    if (local) pm?.art(name,tile);
     // Compact original landscape prints for entries without Playmax artwork.
     const colors = [
       ['#15295b','#819cf1','#ffb483','#242950','#111733'],
@@ -2412,6 +2409,7 @@
 
   function enterPlayer() {
     if (player.open) return;
+    pm?.prepare();
     player.showModal();
     $('#launch').hidden = true;
     pausedSiteVideo = null;
@@ -2473,7 +2471,7 @@
     // The home page displays episode subtitles, while the catalog uses series titles.
     // Match only a shared poster asset, never the subtitle or a fuzzy title.
     const latestArt = new Map();
-    const artworkKey = url=>url?.replace(/-(?:h|v|b|p)(?=\.(?:webp|jpe?g|png|avif)$)/i,'');
+    const artworkKey = url=>url?.replace(/[-_](?:h|v|b|p|hewtee|hevtee|bosoo)(?=\.(?:webp|jpe?g|png|avif)$)/i,'');
     function readLatest() {
       const links = document.querySelectorAll('.carousel-container .video-card');
       const fresh = [];
@@ -2495,7 +2493,7 @@
     const listed = row => !!(row.catalog || row.cover || row.count || row.year || row.genres?.length);
     let lastPick = null, debounce, dirty = false, failure = false;
     function safePoster(path) {
-      if (!path) return '';
+      if (typeof path !== 'string' || !path || path.length > 2048) return '';
       try {
         const url = new URL(path, location.origin);
         if (url.protocol === 'https:' && /^(www\.)?playmax\.mn$/.test(url.hostname) &&
@@ -2504,8 +2502,130 @@
       } catch { /* A card without a poster still opens. */ }
       return '';
     }
-    const poster = img => safePoster(img?.getAttribute('data-src')) || safePoster(img?.getAttribute('src'));
+    function poster(img) {
+      if (!img) return '';
+      const bg = img.style.backgroundImage.match(/^url\(["']?([^"')]+)["']?\)$/i)?.[1];
+      return safePoster(img.getAttribute('data-src')) || safePoster(img.currentSrc) ||
+        safePoster(img.getAttribute('src')) || safePoster(bg);
+    }
+    // Some older Playmax uploads have unrelated filenames for the two orientations.
+    const pairedArtwork = new Map([
+      ['1-243-seiin-high-school-boys-volleyball-club-1270x-659d1078e1e0e.webp',
+       '/uploaded/images/2024/Jan/1-136800381-442988580052478-8215484082187595226-n-659d10779c941.webp']
+    ]);
+    function portraitVariant(url) {
+      if (!url) return '';
+      const pair = pairedArtwork.get(url.split('/').pop());
+      if (pair) return safePoster(pair);
+      const path = url.replace(/([-_])(h|hewtee|hevtee)(?=\.(?:png|jpe?g|webp|avif)$)/i,
+        (_,separator,tag)=>separator+(tag.length === 1 ? 'b' : 'bosoo'));
+      return path === url ? '' : path;
+    }
+    const failedArt = new Map();
+    const wideArt = new Set();
+    let saveArt;
+    function displayArt(row,box,large = false) {
+      if (!row) return;
+      const cover = safePoster(row.cover), thumb = safePoster(row.thumb);
+      const hint = safePoster(row.posterHint);
+      const candidates = [...new Set([portraitVariant(cover),cover,safePoster(row.portrait),
+        portraitVariant(hint),hint,portraitVariant(thumb),thumb].filter(Boolean))];
+      if (!candidates.length) return;
+      const image = document.createElement('img');
+      image.alt = '';
+      image.loading = 'lazy';
+      image.decoding = 'async';
+      image.referrerPolicy = 'no-referrer';
+      const current = ()=>auto.get(row.key) === row && box.isConnected;
+      let candidate, wide;
+      function show(url, landscape) {
+        image.onload = null;
+        image.onerror = ()=>{
+          box.classList.remove('ready','wide');
+          box.style.removeProperty('--backdrop');
+          wideArt.delete(url);
+          failedArt.set(url,Date.now()+60000);
+          image.remove();
+        };
+        if (image.src !== url) image.src = url;
+        if (large) {
+          if (landscape) {
+            box.style.setProperty('--backdrop','url('+JSON.stringify(url)+')');
+            box.classList.add('wide');
+          }
+          box.classList.add('ready');
+        }
+        image.dataset.loaded = '';
+      }
+      function next() {
+        while ((candidate = candidates.shift())) {
+          if (failedArt.get(candidate) > Date.now()) continue;
+          if (wideArt.has(candidate)) { wide ||= candidate; continue; }
+          image.src = candidate;
+          return;
+        }
+        if (wide) show(wide,true);
+        else image.remove();
+      }
+      image.onerror = ()=>{
+        if (!current()) return;
+        failedArt.set(candidate,Date.now()+60000);
+        next();
+      };
+      image.onload = ()=>{
+        if (!current()) return;
+        const {naturalWidth:w,naturalHeight:h} = image;
+        if (w <= 1 || h <= 1) return image.onerror();
+        if (w >= h) {
+          wideArt.add(candidate);
+          wide ||= candidate;
+          return next();
+        }
+        show(candidate,false);
+        // Persist a working alternate only after decoding. Keep the source and playback ID intact.
+        if (candidate !== cover && candidate !== row.portrait && owner === account()) {
+          update(row.key,{portrait:candidate});
+          clearTimeout(saveArt);
+          saveArt = setTimeout(flush,400);
+        }
+      };
+      box.append(image);
+      next();
+    }
     const titleKey = name => name.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
+    const posterTitle = name=>titleKey(name).replace(/\s*\|\s*/g,'|');
+    const hintsByTitle = new Map();
+    function rememberPoster(name,path,id) {
+      if (!path || !name || name.length > 260) return;
+      const key = posterTitle(name);
+      const previous = hintsByTitle.get(key);
+      if (id && previous?.id && previous.id !== id) {
+        hintsByTitle.set(key,null);
+        return;
+      }
+      if (previous === null) return;
+      hintsByTitle.set(key,{path,id:id || previous?.id});
+      const row = auto.get('t:'+titleKey(name)) ||
+        (!id && name.includes('|') && [...auto.values()].find(r=>posterTitle(r.name) === key));
+      if (row) attachHint(row);
+    }
+    function attachHint(row) {
+      if (row.unknown) return;
+      const hint = hintsByTitle.get(posterTitle(row.name));
+      if (!hint || (hint.id && row.media && hint.id !== String(row.media))) return;
+      if (hint.path !== row.cover && hint.path !== row.thumb && hint.path !== row.portrait) update(row.key,{posterHint:hint.path});
+    }
+    function readSearchPoster(img) {
+      const item = img.closest('.search-item');
+      if (!item || !owner || owner !== account() || !img.naturalWidth || img.naturalHeight <= img.naturalWidth) return;
+      const title = [...item.childNodes].filter(n=>n.nodeType === Node.TEXT_NODE).map(n=>n.textContent).join('').trim();
+      rememberPoster(title,poster(img));
+    }
+    document.addEventListener('load',event=>{
+      if (!event.target?.matches?.('.search-item img')) return;
+      readSearchPoster(event.target);
+      if (dirty) { flush(); if (!task) draw(); }
+    },true);
     const validId = id => /^\d{1,12}$/.test(String(id));
     const isOnline = () => player.open && onHome() && !panel.hidden;
     const filter = genrePicker($('#pm-genres'),true,loadGenre=>{
@@ -2545,6 +2665,10 @@
       owner = id;
       storeKey = 'easymax_pm_v1:' + id;
       auto.clear();
+      clearTimeout(saveArt);
+      failedArt.clear();
+      wideArt.clear();
+      hintsByTitle.clear();
       latestArt.clear();
       streams.clear();
       posters.clear();
@@ -2604,7 +2728,7 @@
       const foreign = card.closest('.info-container');
       if (foreign) return null;
       const isGrid = card.matches('.media-item');
-      const img = card.querySelector(isGrid ? 'img.poster,img[data-src]' : 'img.thumb-img');
+      const img = isGrid ? card.querySelector('img.poster') || card.querySelector('img[data-src]') : card.querySelector('img.thumb-img');
       const picture = poster(img);
       const ep = card.querySelector('.ep-number')?.textContent.match(/\d+(?:\.\d+)?/)?.[0];
       const label = isGrid ? card.closest('.media-list')?.previousElementSibling?.querySelector('h1,h2')?.textContent?.trim().toLowerCase() || '' : section(card);
@@ -2676,6 +2800,7 @@
           update(key,{ranks:{...row.ranks,[categoryId]:c.rank}});
         }
         const meta = posters.get(picture);
+        attachHint(row);
         if (meta?.key === key) c.genres.push(...(meta.genres || []));
         mergeGenres(key,c.genres);
         if (seen && !ranked.has(key)) {
@@ -2753,17 +2878,7 @@
         const art = document.createElement('div');
         art.className = 'pm-picture';
         art.append(cover(row.name,false));
-        const path = safePoster(row.cover) || safePoster(row.thumb);
-        if (path) {
-          const image = document.createElement('img');
-          image.alt = '';
-          image.loading = 'lazy';
-          image.referrerPolicy = 'no-referrer';
-          image.onerror = () => image.remove();
-          image.src = path;
-          if (!row.cover) image.style.objectFit = 'contain';
-          art.append(image);
-        }
+        displayArt(row,art,true);
         const name = document.createElement('strong');
         name.textContent = row.name;
         const meta = document.createElement('small');
@@ -2809,7 +2924,7 @@
     capture.checked = setting('easymax_pm_json') !== 'off';
     capture.onchange = () => {
       try { localStorage.setItem('easymax_pm_json',capture.checked ? 'on' : 'off'); } catch {}
-      if (!capture.checked) { streams.clear(); posters.clear(); }
+      if (!capture.checked) { streams.clear(); posters.clear(); hintsByTitle.clear(); }
       captureCount();
       draw();
     };
@@ -2841,8 +2956,9 @@
         if (!validId(id)) continue;
         if (obj.number == null) {
           const name = clean(obj.atitle || obj.title || obj.name);
-          const path = safePoster(obj.poster || obj.cover || obj.image);
+          const path = safePoster(obj.poster) || safePoster(obj.cover) || safePoster(obj.image);
           if (name && path) {
+            rememberPoster(name,path,id);
             const key = 't:' + titleKey(name);
             const genres = readGenres(obj);
             posters.set(path,{key,id,genres});
@@ -3313,7 +3429,7 @@
           (n.matches('.media-grid,.auth-info,.info-container,.carousel-container') ||
            n.querySelector('.media-grid,.auth-info,.info-container,.carousel-container')))))) schedule();
     });
-    observer.observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:['data-src']});
+    observer.observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:['data-src','src']});
     window.addEventListener('hashchange',schedule);
     window.addEventListener('storage',e=>{
       if (e.key === storeKey || e.key === null) {
@@ -3322,7 +3438,7 @@
       }
     });
     schedule();
-    return {show, art:name=>safePoster(auto.get('t:'+titleKey(name))?.cover),
+    return {show, prepare:changeAccount, art:(name,tile)=>displayArt(auto.get('t:'+titleKey(name)),tile),
       genres:name=>auto.get('t:'+titleKey(name))?.genres,
       recover, stop:()=>{ retrySaved = null; resetDetail(); }, back:()=>{ if (!selected) return false; leaveDetail(); return true; }};
   }

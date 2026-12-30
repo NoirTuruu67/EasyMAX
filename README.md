@@ -13,7 +13,7 @@
 ## Суулгах
 
 1. Chrome дээр [Tampermonkey](https://www.tampermonkey.net/) суулгана. `chrome://extensions/` дотроос **Tampermonkey → Details → Allow User Scripts** тохиргоог асаана.
-2. [**EasyMAX v7.1.0 суулгах**](https://raw.githubusercontent.com/NoirTuruu67/EasyMAX/main/animax-player.user.js) дээр дараад Tampermonkey дотор **Install** сонгоно. Зөвхөн код харагдвал [гараар суулгах зааврыг](./guide/README.md#install) дагаарай.
+2. [**EasyMAX v7.1.1 суулгах**](https://raw.githubusercontent.com/NoirTuruu67/EasyMAX/main/animax-player.user.js) дээр дараад Tampermonkey дотор **Install** сонгоно. Зөвхөн код харагдвал [гараар суулгах зааврыг](./guide/README.md#install) дагаарай.
 3. [Playmax](https://playmax.mn/#/anime) эсвэл [Animax](https://animax.mn/) хуудсаа шинэчилж, баруун доорх **EasyMAX** товчийг дарна. Мөн <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>E</kbd> дарж нээж болно.
 
 > **Өмнө нь суулгасан бол** Tampermonkey дээрх EasyMAX-аа шинэчилнэ. Хуучин хувилбараа давхар ажиллуулах, сангаа цэвэрлэх шаардлагагүй.
