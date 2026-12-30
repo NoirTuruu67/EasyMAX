@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EasyMAX
 // @namespace    https://animax.mn/
-// @version      7.0.0
+// @version      7.1.0
 // @description  Playmax one-click playback, automatic episode import, bookmarks and resume.
 // @match        *://animax.mn/*
 // @match        https://playmax.mn/*
@@ -33,6 +33,46 @@
   const DEFAULT_DESC = '<p>Тайлбар оруулаагүй байна.</p>';
   const clean = value => ['string', 'number'].includes(typeof value) ? String(value).trim() : '';
 
+  // Keep genre metadata separate from episode numbers, release years and age tags.
+  // Known public anime filters. Refresh these from the site's own navigation when available.
+  const genreRoutes = new Map(Object.entries({
+    'Адал явдал':74,'Романс':50,'Инээдэм':6,'Тулаант':4,'Фантази':10,'Драма':8,'Аймшиг':15,
+    'Амьдралын хэв маяг':77,'Анимэйшн':70,'Арми':21,'Гэмт хэрэг':25,'Дуурайн элэглэх':24,'Зодоон':19,
+    'Зомби':58,'Ид шид':18,'Нууцлаг':23,'Робот':20,'Сай-Фай':49,'Сансар':38,'Спорт':39,'Сургууль':75,
+    'Сүпер хүч':40,'Тоглоом':11,'Түүхэн':14,'Хайр дурлал':55,'Харем':12,'Харийнхан':46,'Хөгжмийн':22,
+    'Хүүхдийн':73,'Хятад':71,'Цус сорогч':42,'Цэргийн':76,'Чөтгөрүүд':7,'Шинжлэх ухаан':31,
+    'Шоужо':33,'Шоужо ай':34,'Шоунэн':35,'Шоунэн ай':36,'Юүри':44,'Яаой':43,'1080 HD':72,'NON':79,'Tv Tokyo':78
+  }));
+  const genreKey = value => value.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
+  const genresByKey = new Map([...genreRoutes.keys()].map(name => [genreKey(name), name]));
+  const restricted = /эротик|18\s*\+|эччи|ecchi|hentai|adult|насанд хүрэгч/i;
+  for (const [alias,label] of Object.entries({
+    action:'Тулаант', adventure:'Адал явдал', comedy:'Инээдэм', drama:'Драма', horror:'Аймшиг',
+    romance:'Романс', fantasy:'Фантази', music:'Хөгжмийн', sports:'Спорт', school:'Сургууль',
+    mystery:'Нууцлаг', 'sci-fi':'Сай-Фай', 'science fiction':'Сай-Фай', 'slice of life':'Амьдралын хэв маяг',
+    'хөгжим':'Хөгжмийн','цэрэг':'Цэргийн','аймшгийн':'Аймшиг','онцгой хүч':'Сүпер хүч',
+    historical:'Түүхэн', psychological:'Сэтгэл зүй', isekai:'Исекай', 'хошин':'Инээдэм'
+  })) genresByKey.set(alias,label);
+  function readGenres(record) {
+    const result = new Set();
+    for (const field of ['genres','genre','categories','category','genre_name','category_name']) {
+      const source = record?.[field];
+      if (!source) continue;
+      for (const item of (Array.isArray(source) ? source.slice(0,40) : [source])) {
+        const value = typeof item === 'object' ? item?.name ?? item?.title ?? item?.label ?? item?.genre_name ?? item?.category_name : item;
+        if (typeof value !== 'string' || value.length > 600) continue;
+        for (const piece of value.split(/[,;|/]+/)) {
+          const label = piece.normalize('NFKC').trim().replace(/\s+/g,' ');
+          if (restricted.test(label) || (!/^\p{L}[\p{L}\p{M} .&'’-]{0,39}$/u.test(label) && label !== '1080 HD') ||
+              /^(?:null|none|all|undefined|бүх анимэ|анимэ|anime)$/i.test(label)) continue;
+          result.add(genresByKey.get(genreKey(label)) || label);
+          if (result.size === 16) return [...result];
+        }
+      }
+    }
+    return [...result];
+  }
+
   function timeToSec(value) {
     const time = clean(value);
     if (!/^\d+(?::\d{1,2}){0,2}(?:\.\d+)?$/.test(time)) return null;
@@ -63,8 +103,11 @@
     if (!key || !clean(number) || !(url || hls)) return null;
     const name = clean(row.title);
     const label = 'Анги ' + clean(number);
+    const genres = readGenres(row);
     return [key, {
       url, hls: hls || null,
+      ...(backup && Number.isSafeInteger(row.addedAt) ? { addedAt:row.addedAt } : {}),
+      ...(genres.length ? { genres } : {}),
       ...(alternates.length ? { alternates } : {}),
       anime: clean(backup ? row.anime : row.atitle) || 'Тодорхойгүй',
       number,
@@ -94,7 +137,7 @@
     const bare = /[^,\r\n}\]]+/y;
     const html = /<[^\r\n]*?>(?=[ \t]*(?:[,}\]\r\n]|$))/y;
     const fields = new Set(('path anime_id number download_link vid1 vid2 vid3 atitle title ' +
-      'description op_start ed_start op_start_sec ed_start_sec url hls anime desc op ed').split(' '));
+      'description op_start ed_start op_start_sec ed_start_sec url hls anime desc op ed genre genres category categories genre_name category_name').split(' '));
     const stack = [];
     let row = Object.create(null);
     let token;
@@ -112,6 +155,15 @@
         colon.lastIndex = tokens.lastIndex;
         if (!colon.test(text)) continue;
         const start = colon.lastIndex;
+        if (text[start] === '[' && /^(genres?|categor(?:y|ies))$/.test(key)) {
+          const end = text.indexOf(']',start);
+          if (end !== -1 && end-start <= 1200) {
+            const entries = text.slice(start+1,end).match(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g);
+            if (entries) row[key] = entries.map(unquote);
+            tokens.lastIndex = end+1;
+          }
+          continue;
+        }
         if (text[start] === '{' || text[start] === '[') continue;
         let value;
         if (/["'\x60]/.test(text[start])) {
@@ -205,8 +257,12 @@
   function upsert(records) {
     const next = readLibrary();
     let added = 0, changed = false;
-    for (const [key, ep] of records) {
+    const now = Date.now();
+    for (const [key, record] of records) {
+      const addedAt = next[key] ? next[key].addedAt : record.addedAt ?? now;
+      const ep = {...record, ...(addedAt != null ? {addedAt} : {})};
       if (!(key in next)) added++;
+      if (!ep.genres && next[key]?.anime === ep.anime && next[key].genres) ep.genres = next[key].genres;
       if (JSON.stringify(next[key]) !== JSON.stringify(ep)) changed = true;
       next[key] = ep;
     }
@@ -327,6 +383,25 @@
       #reset {padding:0;width:30px}
       #summary {padding:18px 0 12px;color:var(--sub);font-size:14px;justify-content:space-between}
       #source {color:var(--accent);font-size:12px}
+      .genres {display:flex;flex-wrap:wrap;align-items:center;gap:7px;padding:12px 0 4px}
+      .genres button,.genres select {background:var(--soft);color:var(--sub);font-size:13px;font-weight:600;
+        padding:7px 12px;min-height:34px;line-height:1.35;border-radius:10px;gap:7px;max-width:100%}
+      .genres button:hover,.genres select:hover {color:var(--text);box-shadow:inset 0 0 0 1px var(--accent)}
+      .genres button[aria-pressed=true] {color:var(--bg);background:var(--accent)}
+      .genres button[aria-expanded] {color:var(--accent);background:none}
+      .genres button[aria-expanded=true] svg {transform:rotate(180deg)}
+      .genres svg {width:15px;height:15px}
+      .genres small {font-size:12px;opacity:.85;font-variant-numeric:tabular-nums}
+      .genres select {margin-left:auto;max-width:100%;background:var(--panel);border:1px solid var(--edge)}
+      .genres option {background:var(--panel);color:var(--text)}
+      .genres .genre-list {display:contents}
+      .viewing .genres {padding:5px 0;max-height:140px;overflow:auto;scrollbar-width:thin}
+      .viewing .genres button,.viewing .genres select {min-height:32px;padding:6px 9px}
+      @media(max-width:700px) {
+        .genres {gap:5px;padding:6px 0 10px}
+        .genres button,.genres select {min-height:38px;padding:7px 10px}
+        .genres select {margin-left:0}
+      }
       #library {display:grid;grid-template-columns:minmax(0,1fr);align-items:start}
       #library.split {grid-template-columns:minmax(300px,36%) minmax(0,1fr);gap:clamp(20px,3vw,62px)}
       #tray {position:sticky;top:0;background:var(--panel);border-radius:var(--radius);padding:clamp(18px,2vw,34px)}
@@ -619,6 +694,7 @@
       #rail-label {display:block;margin:32px 15px 13px;color:var(--sub);font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase}
       #rail-foot {margin-top:auto}
       #rail button {overflow:hidden}
+      #rail button[data-group="latest"] span {white-space:normal;text-align:left;line-height:1.25}
       #rail {min-width:0}
       #rail-label {white-space:nowrap}
       #rail button span,#rail-label {transition:opacity .14s .075s}
@@ -839,6 +915,7 @@
           <div class="pm-tools">
             <div id="pm-tabs" class="tabs" role="group" aria-label="Ангилал">
               <button data-group="all" aria-pressed="true">Бүх анимэ</button>
+              <button data-group="latest" aria-pressed="false">Шинээр нэмэгдсэн</button>
               <button data-group="seen" aria-pressed="false">Үзсэн</button>
               <button data-group="like" aria-pressed="false">Дуртай</button>
               <button data-group="save" aria-pressed="false">Хадгалсан</button>
@@ -849,6 +926,7 @@
               <kbd>/</kbd>
             </label>
           </div>
+          <div class="genres" id="pm-genres" role="group" aria-label="Playmax төрлөөр шүүх"></div>
           <div id="pm-stats"><span id="pm-count"></span><output id="pm-info" role="status"></output></div>
           <p id="pm-hint"></p>
           <section id="pm-detail" hidden aria-labelledby="pm-name">
@@ -916,6 +994,7 @@
           <kbd id="shortcut">/</kbd>
         </div>
           </div>
+          <div class="genres" id="local-genres" role="group" aria-label="Санг төрлөөр шүүх"></div>
           <div id="summary"><span id="count" aria-live="polite"></span><span id="source" role="status"></span></div>
           <div id="library">
             <section id="scroll">
@@ -1052,6 +1131,7 @@
   }
   $('#watch').onclick = () => { if (featured !== null) select(featured); };
   $('#episodes').onclick = () => {
+    localGenres.reset();
     onlyRecent = onlyStars = false;
     query.value = '';
     filterCatalog(true,true);
@@ -1286,14 +1366,14 @@
     const number = query.value.match(/#(\d+(?:\.\d+)?)/)?.[1];
     const rows = [...historyByKey].filter(([key, info]) => {
       const ep = library[key];
-      if (!ep || info.done || info.time <= 0) return false;
+      if (!ep || info.done || info.time <= 0 || !localGenres.accepts(seriesGenres.get(ep.anime))) return false;
       if (number && numberKey(ep.number) !== numberKey(number)) return false;
       const name = fold(ep.anime + ' ' + ep.title);
       return words.every(word => name.includes(word));
     }).sort((a,b) => b[1].updated - a[1].updated);
     $('#count').textContent = rows.length + ' дуусаагүй анги';
     $('#empty').hidden = rows.length > 0;
-    $('#empty').textContent = query.value ? 'Илэрц олдсонгүй.' : 'Үзэж эхэлсэн ангиуд энд харагдана.';
+    $('#empty').textContent = query.value || localGenres.value ? 'Илэрц олдсонгүй.' : 'Үзэж эхэлсэн ангиуд энд харагдана.';
     $('#more').hidden = rows.length <= limit;
     const fragment = document.createDocumentFragment();
     for (const [key, info] of rows.slice(0, limit)) {
@@ -1615,6 +1695,79 @@
     return el;
   }
 
+  // One set of controls for both collections. Counts are for distinct series.
+  function genrePicker(element, online, changed) {
+    let current = '', expanded = false, last = '', latestRows;
+    const list = document.createElement('div');
+    list.className = 'genre-list';
+    const order = document.createElement('select');
+    order.setAttribute('aria-label','Эрэмбэ');
+    for (const [key,name] of [['','Нэрээр'],['new','Шинээр нэмэгдсэн'],['count','Олон ангитай эхэнд'],['az','Я → А']]) {
+      if (!online || key !== 'new') order.add(new Option(name,key));
+    }
+    if (online) order.add(new Option('Гарсан оноор','year'));
+    order.onchange = () => changed(false);
+    element.append(list,order);
+    function paint(rows, fixed = false) {
+      order.hidden = fixed;
+      latestRows = rows;
+      const counts = new Map();
+      if (online) for (const genre of genreRoutes.keys()) counts.set(genre,0);
+      let missing = 0;
+      for (const row of rows) {
+        if (!row.genres?.length) missing++;
+        else for (const genre of row.genres) counts.set(genre,(counts.get(genre) || 0)+1);
+      }
+      const names = [...counts.keys()];
+      if (!online) names.sort((a,b)=>counts.get(b)-counts.get(a) || collator.compare(a,b));
+      if (missing || current === '?') names.push('?');
+      if (current && !names.includes(current)) current = '';
+      const cut = online ? 6 : 4;
+      const visible = expanded ? names : names.slice(0,cut);
+      if (current && !visible.includes(current)) visible[visible.length-1] = current;
+      const state = JSON.stringify([current,expanded,missing,rows.length,names.length,visible.map(k=>[k,counts.get(k)])]);
+      if (last === state) return;
+      last = state;
+      const focused = list.contains(root.activeElement) ? root.activeElement.dataset.genre : null;
+      const buttons = ['',...visible].map(key=>{
+        const name = key === '?' ? 'Ангилаагүй' : key || 'Бүх төрөл';
+        const n = key === '?' ? missing : key ? counts.get(key) : rows.length;
+        const b = button(name,()=>{
+          current = key === current ? '' : key;
+          expanded = false;
+          changed(true);
+        });
+        b.dataset.genre = key;
+        b.setAttribute('aria-pressed',String(current === key));
+        if (key && n) {
+          const count = document.createElement('small');
+          count.textContent = String(n);
+          b.append(count);
+        }
+        return b;
+      });
+      if (names.length > cut) {
+        const more = button(expanded ? 'Хураах' : 'Бүх ангилал',()=>{
+          expanded = !expanded;
+          paint(latestRows,order.hidden);
+        });
+        more.dataset.genre = '+';
+        more.setAttribute('aria-expanded',String(expanded));
+        more.insertAdjacentHTML('beforeend','<svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>');
+        buttons.push(more);
+      }
+      list.replaceChildren(...buttons);
+      if (focused !== null) (buttons.find(b=>b.dataset.genre === focused) || buttons[0]).focus({preventScroll:true});
+    }
+    return {
+      paint, get value(){return current;}, get order(){return order.value;},
+      accepts: genres=>!current || (current === '?' ? !genres?.length : genres?.includes(current)),
+      reset(){current = ''; expanded = false; order.value = '';}
+    };
+  }
+  const localGenres = genrePicker($('#local-genres'),false,()=>filterCatalog());
+  const seriesGenres = new Map();
+
   function toggleFavorite(name) {
     favorites = readStars();
     if (favorites.has(name)) favorites.delete(name);
@@ -1780,7 +1933,7 @@
 
   function placeDetails() {
     const grid = $('.expanded');
-    details.hidden = active === null || onlyRecent || !!(query.value || onlyStars) &&
+    details.hidden = active === null || onlyRecent || !!(query.value || onlyStars || localGenres.value) &&
       !matches.some(group => group.rows.some(row => row.key === active));
     if (grid && library[active]?.anime === expanded) grid.append(details);
     else $('#scroll').append(details);
@@ -1788,8 +1941,9 @@
 
   // Cache searchable text once per import, and render just one page of episodes.
   function filterCatalog(reset = true, jump = false) {
+    localGenres.paint(catalog,onlyRecent);
     sidebar.classList.toggle('history',onlyRecent);
-    sidebar.classList.toggle('filtered', !!catalog.length && (!!query.value || onlyRecent || onlyStars));
+    sidebar.classList.toggle('filtered', !!catalog.length && (!!query.value || onlyRecent || onlyStars || !!localGenres.value));
     if (reset && !jump) $('#body').scrollTop = 0;
     if (reset) $('#tray').scrollTop = 0;
     $('#recent').setAttribute('aria-pressed', String(onlyRecent));
@@ -1812,22 +1966,27 @@
     let count = 0;
     for (const group of catalog) {
       if (onlyStars && !favorites.has(group.name)) continue;
+      if (!localGenres.accepts(group.genres)) continue;
       const rest = words.filter(word => !group.search.includes(word));
       const rows = !rest.length && num === null ? group.rows : group.rows.filter(row =>
         (num === null || row.num === num) && rest.every(word =>
           /^\d+$/.test(word) ? row.num === numberKey(word) : row.search.includes(word)));
       if (!rows.length) continue;
       count += rows.length;
-      matches.push({ name: group.name, rows });
+      matches.push({ name: group.name, rows, addedAt:group.addedAt, size:group.rows.length });
     }
     // Keep the latest series visible even in a library with hundreds of titles.
-    if (onHome() && !raw && !onlyStars && library[featured]) {
+    if (localGenres.order === 'new') matches.sort((a,b)=>b.addedAt-a.addedAt);
+    else if (localGenres.order === 'count') matches.sort((a,b)=>b.size-a.size);
+    else if (localGenres.order === 'az') matches.reverse();
+    else if (onHome() && !raw && !onlyStars && !localGenres.value && library[featured]) {
       const idx = matches.findIndex(g => g.name === library[featured].anime);
       if (idx > 0) matches.unshift(...matches.splice(idx,1));
     }
     $('#count').textContent = matches.length + ' анимэ · ' + count + ' анги';
     $('#empty').hidden = !!count;
     $('#empty').textContent = !catalog.length ? 'JSON эсвэл DevTools лог оруулж ангиа нэмнэ үү.' :
+      localGenres.value ? 'Энэ төрөлд илэрц олдсонгүй. «Бүх төрөл» сонгоно уу.' :
       raw ? 'Илэрц олдсонгүй. Нэр эсвэл #12 гэж хайгаарай.' : 'Цувралын хажуугийн ☆ дээр дарж энд хадгална.';
     if (reset) {
       limit = BATCH;
@@ -1932,9 +2091,13 @@
       if (!groups.has(ep.anime)) groups.set(ep.anime, []);
       groups.get(ep.anime).push({key, ep, num:numberKey(ep.number), search:fold(ep.title)});
     }
+    seriesGenres.clear();
     catalog = Array.from(groups, ([name, rows]) => {
+      const addedAt = rows.reduce((latest,r)=>Math.max(latest,r.ep.addedAt || 0),0);
+      const genres = [...new Set([...(pm?.genres(name) || []), ...rows.flatMap(r=>r.ep.genres || [])])];
+      seriesGenres.set(name,genres);
       rows.sort((a,b) => Number(a.ep.number)-Number(b.ep.number) || collator.compare(a.ep.number,b.ep.number));
-      return {name, search:fold(name), rows};
+      return {name, search:fold(name), rows, genres, addedAt};
     }).sort((a,b) => collator.compare(a.name,b.name));
     const path = playmax ? location.hash.slice(1).split('?')[0] : location.pathname;
     const key = [active, setting(LAST), path, path.slice(1), path.split('/').pop()]
@@ -2040,6 +2203,7 @@
       const result = upsert(records);
       added = result.added;
       onlyRecent = onlyStars = false;
+      localGenres.reset();
       query.value = '';
       render(result.next);
       if (!skipped) toggleImport(false);
@@ -2306,13 +2470,29 @@
     const grid = $('#pm-grid');
     const info = $('#pm-info');
     const auto = new Map();
+    // The home page displays episode subtitles, while the catalog uses series titles.
+    // Match only a shared poster asset, never the subtitle or a fuzzy title.
+    const latestArt = new Map();
+    const artworkKey = url=>url?.replace(/-(?:h|v|b|p)(?=\.(?:webp|jpe?g|png|avif)$)/i,'');
+    function readLatest() {
+      const links = document.querySelectorAll('.carousel-container .video-card');
+      const fresh = [];
+      for (const node of links) {
+        if (!/^шинээр нэмэгдсэн/.test(section(node))) continue;
+        const key = artworkKey(poster(node.querySelector('img.thumb-img')));
+        if (key) fresh.push(key);
+      }
+      if (!fresh.length) return;
+      latestArt.clear();
+      for (const key of fresh) if (!latestArt.has(key)) latestArt.set(key,latestArt.size);
+    }
     let owner = '', storeKey = '', group = 'all', limit = 36, task = null;
     let selected = null, backScroll = 0, releaseSearch = null;
     const detail = $('#pm-detail');
     const episodes = $('#pm-episodes');
     const status = $('#pm-message');
     const mediaId = () => new URLSearchParams(location.hash.split('?')[1] || '').get('media');
-    const listed = row => !!(row.catalog || row.cover || row.count || row.year);
+    const listed = row => !!(row.catalog || row.cover || row.count || row.year || row.genres?.length);
     let lastPick = null, debounce, dirty = false, failure = false;
     function safePoster(path) {
       if (!path) return '';
@@ -2328,6 +2508,36 @@
     const titleKey = name => name.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
     const validId = id => /^\d{1,12}$/.test(String(id));
     const isOnline = () => player.open && onHome() && !panel.hidden;
+    const filter = genrePicker($('#pm-genres'),true,loadGenre=>{
+      if (selected) leaveDetail();
+      limit = 36;
+      $('#body').scrollTop = 0;
+      if (loadGenre && task && !selected) task.cancel = true;
+      const path = genrePath() || (group === 'latest' && !filter.value ? all : '');
+      if (loadGenre && path && owner && (route() !== path || !items().length) && (group === 'all' || group === 'latest') &&
+          (!task || task.cancel)) run(null,'',false,false,path,true);
+      else draw();
+    });
+    function genrePath() {
+      const id = genreRoutes.get(filter.value);
+      return id ? '#/media/1/'+id+'/all/all/new' : '';
+    }
+    function mergeGenres(key, values) {
+      const row = auto.get(key);
+      if (!row || !values?.length) return;
+      const old = row.genres || [];
+      const next = [...new Set([...old,...values])];
+      if (next.length !== old.length) update(key,{genres:next});
+    }
+    function readRoutes() {
+      for (const link of document.querySelectorAll('a[href^="#/media/1/"]')) {
+        const id = link.getAttribute('href').match(/^#\/media\/1\/(\d{1,5})\/all\/all\/new$/)?.[1];
+        const [name] = readGenres({genre:link.textContent});
+        if (!id || id === '9' || !name || restricted.test(link.textContent) || !link.classList.contains('btn')) continue;
+        genreRoutes.set(name, Number(id));
+        genresByKey.set(genreKey(name),name);
+      }
+    }
     function changeAccount() {
       const id = account();
       if (owner === id) return;
@@ -2335,12 +2545,14 @@
       owner = id;
       storeKey = 'easymax_pm_v1:' + id;
       auto.clear();
+      latestArt.clear();
       streams.clear();
       posters.clear();
       captureCount();
       lastPick = null;
       dirty = failure = false;
       group = 'all';
+      filter.reset();
       search.value = info.textContent = '';
       limit = 36;
       if (owner) {
@@ -2348,7 +2560,10 @@
           const data = JSON.parse(setting(storeKey) || '[]');
           if (!Array.isArray(data)) throw Error();
           for (const row of data) {
-            if (typeof row?.key === 'string' && typeof row.name === 'string' && row.name) auto.set(row.key,row);
+            if (typeof row?.key === 'string' && typeof row.name === 'string' && row.name) {
+              row.genres = readGenres(row);
+              auto.set(row.key,row);
+            }
           }
         } catch { failure = true; }
       }
@@ -2375,7 +2590,7 @@
     function section(card) {
       const rail = card.closest('.carousel-container');
       const parent = card.closest('section,.media-list,.p-sidebar');
-      return (rail?.previousElementSibling?.textContent ||
+      return (rail?.previousElementSibling?.querySelector('span')?.textContent || rail?.previousElementSibling?.textContent ||
         parent?.querySelector('h1,h2,h3')?.textContent || '').trim().toLowerCase();
     }
     function cardId(card) {
@@ -2396,7 +2611,12 @@
       const seen = /үргэлжлүүлэх|үзсэн түүх/.test(label);
       const tags = isGrid ? [...card.querySelectorAll('.tag')].map(t=>t.textContent.trim()) : [];
       const age = Number(tags.find(t => /нас/i.test(t))?.match(/\d+/)?.[0] || 0);
-      if (age >= 18 || /эротик|18\+/.test(label)) return null;
+      if (age >= 18 || restricted.test(label) || tags.some(t=>restricted.test(t))) return null;
+      const genres = isGrid ? tags.map(t=>genresByKey.get(genreKey(t))).filter(Boolean) :
+        label.split(/[,/]/).map(t=>genresByKey.get(genreKey(t))).filter(Boolean);
+      if (!isGrid && !ep && /^(онцлох|их үзэлттэй|дахин төрөлт|шинэ анимчдад|мөрдлөгө|өөр ертөнцөд өрнөдөг|урт үргэлжилсэн|сүнс|монгол|гардан тулаан|сүйрэл|хуучны дурсамж сэргээм)$/.test(label)) {
+        genres.push(label[0].toUpperCase()+label.slice(1));
+      }
       let name = isGrid ? card.querySelector('h2')?.textContent :
         (card.querySelector('.txt-desc-scale')?.previousElementSibling?.textContent || (!ep && img?.alt));
       name = clean(name).slice(0,260);
@@ -2406,7 +2626,7 @@
       const key = name ? 't:' + titleKey(name) : 'p:' + picture;
       const count = tags.find(t => /\d+\s*анги/i.test(t));
       const year = tags.find(t => /\d{4}\s*он/i.test(t));
-      return {key, name, picture, ep, seen, count, year, isGrid, media:isGrid ? cardId(card) : null,
+      return {key, name, picture, ep, seen, count, year, isGrid, genres, media:isGrid ? cardId(card) : null,
         liked:/таалагдсан контент|дуртай/.test(label), saved:/хадгалсан|дараа үзэх|миний жагсаалт/.test(label)};
     }
     // Match a horizontal thumbnail to its title once a carousel or hover reveals it.
@@ -2414,17 +2634,26 @@
       if (!owner || owner !== account()) return;
       const path = route();
       if (path !== anime && !path.startsWith('#/media/1/')) return;
+      if (path === anime) { readRoutes(); readLatest(); }
+      const categoryId = path.match(/^#\/media\/1\/(\d+)\//)?.[1];
+      if (categoryId === '9') return;
+      const category = categoryId && [...genreRoutes].find(([,id])=>String(id)===categoryId)?.[0];
       const byImage = new Map();
       for (const r of auto.values()) if (r.thumb && !r.unknown && (listed(r) || r.seen || r.siteLike || r.siteSave)) byImage.set(r.thumb,r.key);
       const cards = newNodes || [...document.querySelectorAll('.media-grid .media-item,.carousel-container .video-card')];
       // Resolve image aliases before reading the newest-first history.
-      const known = cards.map(readCard).filter(Boolean);
+      const start = newNodes ? Math.max(0,items().length - cards.length) : 0;
+      const known = cards.map((el,index)=>{
+        const card = readCard(el);
+        if (card?.isGrid && (path === all || (category && path.endsWith('/all/all/new')))) card.rank = start + index;
+        return card;
+      }).filter(Boolean);
       for (const c of known) if (!c.isGrid && c.picture && c.name) byImage.set(c.picture,c.key);
       const ranked = new Set();
       let rank = 0;
       for (const c of known) {
         const {name, picture, ep, seen, count, year, isGrid} = c;
-        if (!isGrid && !seen && !c.liked && !c.saved && !auto.has(c.key)) continue;
+        if (!isGrid && !seen && !c.liked && !c.saved && !c.genres.length && !auto.has(c.key)) continue;
         const key = name ? c.key : byImage.get(picture) || c.key;
         const alias = byImage.has(picture) && !isGrid ? 'p:' + picture : null;
         if (name && alias) {
@@ -2440,8 +2669,15 @@
         const existing = auto.get(key);
         const row = update(key,{catalog:isGrid || null,media:c.media || (isGrid && posters.get(picture)?.key === key ? posters.get(picture).id : null),name:name || existing?.name || ('Үзсэн анги' + (ep ? ' ' + ep : '')),
           unknown:!name && !existing?.name ? true : name ? false : existing.unknown,
-          cover:isGrid ? picture : null, thumb:isGrid ? null : picture, count, year,
+          cover:isGrid ? picture : null, thumb:isGrid ? null : picture, count, year, newRank:category ? null : c.rank,
           siteLike:c.liked || null, siteSave:c.saved || null});
+        if (isGrid && category) c.genres.push(category);
+        if (category && c.rank != null && row.ranks?.[categoryId] !== c.rank) {
+          update(key,{ranks:{...row.ranks,[categoryId]:c.rank}});
+        }
+        const meta = posters.get(picture);
+        if (meta?.key === key) c.genres.push(...(meta.genres || []));
+        mergeGenres(key,c.genres);
         if (seen && !ranked.has(key)) {
           ranked.add(key);
           update(row.key,{seen:true,rank:rank++,episode:ep});
@@ -2468,21 +2704,41 @@
       const phrase = fold(search.value);
 
       if (!isOnline()) return;
-      const list = [...auto.values()].filter(r => {
+      const candidates = [...auto.values()].filter(r => {
         if (group === 'seen' && !r.seen) return false;
         if (group === 'like' && !(r.like ?? r.siteLike)) return false;
         if (group === 'save' && !(r.save ?? r.siteSave)) return false;
-        if (group === 'all' && (!listed(r) || r.unknown)) return false;
-        return !phrase || fold(r.name + ' ' + (r.year || '')).includes(phrase);
+        if ((group === 'all' || group === 'latest') && (!listed(r) || r.unknown)) return false;
+        return true;
       });
+      filter.paint(candidates,group === 'latest' || group === 'seen');
+      const numeric = text=>Number(String(text || '').match(/\d+/)?.[0] || 0);
+      const id = genreRoutes.get(filter.value);
+      const rank = r=>{
+        const homeIndex = latestArt.get(artworkKey(r.thumb)) ?? latestArt.get(artworkKey(r.cover));
+        if (homeIndex != null) return homeIndex;
+        return latestArt.size + ((id && r.ranks?.[id]) ?? r.newRank ?? Infinity);
+      };
+      const list = candidates.filter(r=>filter.accepts(r.genres) && (group !== 'latest' || Number.isFinite(rank(r))) &&
+        (!phrase || fold(r.name + ' ' + (r.year || '')).includes(phrase)));
       if (group === 'seen') list.sort((a,b)=>(a.rank ?? Infinity)-(b.rank ?? Infinity));
+      else if (group === 'latest') {
+        list.sort((a,b)=>rank(a)-rank(b));
+      }
+      else if (filter.order === 'year') list.sort((a,b)=>numeric(b.year)-numeric(a.year) || collator.compare(a.name,b.name));
+      else if (filter.order === 'count') list.sort((a,b)=>numeric(b.available || b.count)-numeric(a.available || a.count) || collator.compare(a.name,b.name));
+      else if (filter.order === 'az') list.sort((a,b)=>collator.compare(b.name,a.name));
       else list.sort((a,b)=>collator.compare(a.name,b.name));
+      if (!task) sync.innerHTML = icon('sync') + (genrePath() ? 'Төрлийг синк хийх' : 'Бүгдийг синк хийх');
       panel.classList.toggle('zero',!list.length);
       $('#pm h1').textContent = search.value.trim() ? 'Хайлтын үр дүн' : $('#pm-tabs [data-group="'+group+'"]').textContent;
       $('#pm-count').textContent = list.length + (group === 'seen' ? ' үзсэн' : ' анимэ');
       $('#pm-hint').textContent = failure ? 'Санг хадгалж чадсангүй. Хөтчийн сул зайг шалгана уу.' :
         !owner ? 'Playmax-д нэвтэрсний дараа сангаа нээнэ үү.' :
+        !list.length && task ? 'Каталогийг уншиж байна…' :
         !list.length && phrase ? 'Илэрц олдсонгүй.' :
+        !list.length && filter.value ? 'Тохирох анимэ олдсонгүй. «Бүх төрөл» сонгох эсвэл каталогоо синк хийнэ үү.' :
+        !list.length && group === 'latest' ? 'Шинээр нэмэгдсэн анимэг харахын тулд каталогоо синк хийнэ үү.' :
         !list.length && group === 'all' ? 'Эхлэхийн тулд «Бүгдийг синк хийх» дарна уу.' : (list.length ? '' : hints[group]);
       for (const tab of root.querySelectorAll('#pm-tabs button')) tab.setAttribute('aria-pressed',String(tab.dataset.group === group));
       sync.disabled = !owner && !task;
@@ -2492,7 +2748,7 @@
         const card = document.createElement('div');
         card.className = 'pm-card';
         const open = button('',()=>run(row),'pm-show');
-        open.title = row.name + ' · Тоглуулах';
+        open.title = [row.name,...(row.genres || []),'Тоглуулах'].join(' · ');
         open.setAttribute('aria-expanded',String(row === selected));
         const art = document.createElement('div');
         art.className = 'pm-picture';
@@ -2588,7 +2844,9 @@
           const path = safePoster(obj.poster || obj.cover || obj.image);
           if (name && path) {
             const key = 't:' + titleKey(name);
-            posters.set(path,{key,id});
+            const genres = readGenres(obj);
+            posters.set(path,{key,id,genres});
+            if (auto.get(key)?.cover === path) mergeGenres(key,genres);
             if (auto.get(key)?.cover === path) update(key,{media:id});
           }
           continue;
@@ -2601,12 +2859,15 @@
         const entry = normalize({...obj,atitle:name || selected.name});
         if (!entry || !/^\d+(?:\.\d+)?$/.test(clean(obj.number))) continue;
         const [path,ep] = entry;
+        mergeGenres(key,ep.genres);
         if (!streams.has(key)) streams.set(key,new Map());
         streams.get(key).set(path,{ep,id,at:Date.now()});
         if (auto.has(key) && !auto.get(key).media) update(key,{media:id});
       }
       captureCount();
+      const changed = dirty;
       flush();
+      if (changed && !task) draw();
     }
     function watchJSON() {
       const max = 6 * 1024 * 1024;
@@ -2731,7 +2992,8 @@
           const previous = next[path];
           if (previous && (titleKey(previous.anime) !== titleKey(item.anime) ||
               numberKey(previous.number) !== numberKey(item.number))) continue;
-          additions.set(path,item);
+          const genres = [...new Set([...(item.genres || []),...(row.genres || [])])];
+          additions.set(path,genres.length ? {...item,genres} : item);
         }
         if (!additions.has(key)) throw Error();
         next = upsert(additions).next;
@@ -2874,11 +3136,11 @@
       // The site may supply only its own player. Do not replay or extract protected streams.
       browse();
     }
-    async function run(row = null, requested = '', deep = false, renew = false) {
+    async function run(row = null, requested = '', deep = false, renew = false, targetPath = all, preview = false) {
       if (!owner || owner !== account()) return changeAccount();
       if (row) showDetail(row);
       else resetDetail();
-      const job = {owner,cancel:false};
+      const job = {owner,cancel:false,filtering:!row && (preview || targetPath !== all)};
       task = job;
       const check = expected => {
         if (task !== job || job.cancel || !isOnline() || account() !== job.owner) throw Error('Синкийг зогсоолоо.');
@@ -2927,7 +3189,7 @@
             status.textContent = 'Цувралыг каталогоос хайж байна…';
           }
         }
-        if (!row || row.unknown) {
+        if ((!row && targetPath === all && !preview) || row?.unknown) {
           if (route() !== all || !items().length || row?.unknown || ![...auto.values()].some(r=>r.seen)) {
             await visit(anime,()=>document.querySelector('.carousel-container .video-card img[data-src]'));
             await pause(550);
@@ -2940,18 +3202,26 @@
             browse(); node.click(); return;
           }
         }
-        await visit(all,()=>items().length > 0);
+        // Two category pages can reuse the same grid. Wait for it to unmount before attributing new tags.
+        if (route() !== targetPath && items().length) {
+          await visit(anime,()=>!items().length && document.querySelector('.carousel-container'));
+        }
+        await visit(targetPath,()=>items().length > 0);
+        if (preview) {
+          info.textContent = more() ? 'Эхний хэсэг ачааллаа. Бусад анимэг нэмэх бол синк хийнэ үү.' : '';
+          return;
+        }
         for (let page = 0; page < 250; page++) {
-          check(all);
+          check(targetPath);
           const n = items().length;
           const match = find(row);
           if (match) return await openSeries(row,match,check,requested);
           (row ? status : info).textContent = (row ? 'Цуврал хайж байна… ' : 'Каталог уншиж байна… ') + n;
           await pause(row ? 850 : 1250);
-          check(all);
+          check(targetPath);
           if (!more()) {
             await pause(1400);
-            check(all);
+            check(targetPath);
             if (!more()) {
               collect();
               (row ? status : info).textContent = row ? 'Цуврал жагсаалтад олдсонгүй.' :
@@ -2960,7 +3230,7 @@
             }
           }
           more().click();
-          await waitFor(()=>items().length > n,all);
+          await waitFor(()=>items().length > n,targetPath);
           collect(items().slice(n));
         }
         info.textContent = 'Энэ удаагийн хязгаарт хүрлээ. Үргэлжлүүлж болно.';
@@ -2996,21 +3266,24 @@
     $('#pm-deep').onclick = ()=>{ if (selected) run(selected,'',true); };
     $('#libraries').hidden = false;
     $('#pm-tab').onclick = () => show(true);
-    $('#local-tab').onclick = () => show(false);
+    $('#local-tab').onclick = () => { show(false); refresh(); };
     sync.innerHTML = icon('sync')+'Бүгдийг синк хийх';
     sync.onclick = () => {
       if (task) {
         task.cancel = true;
         if (selected) leaveDetail();
         else info.textContent = 'Зогсоож байна…';
-      } else run();
+      } else run(null,'',false,false,genrePath() || all);
     };
     for (const tab of root.querySelectorAll('#pm-tabs button')) tab.onclick = () => {
       if (selected) leaveDetail();
       group = tab.dataset.group;
       limit = 36;
       $('#body').scrollTop = 0;
-      draw();
+      if (task?.filtering) task.cancel = true;
+      const path = genrePath() || (group === 'latest' ? all : '');
+      if (path && (group === 'latest' || group === 'all') && owner && (!task || task.cancel)) run(null,'',false,false,path,true);
+      else draw();
     };
     search.oninput = () => { if (selected) leaveDetail(); limit = 36; $('#body').scrollTop = 0; draw(); };
     search.onkeydown = e => {
@@ -3049,7 +3322,9 @@
       }
     });
     schedule();
-    return {show, art:name=>safePoster(auto.get('t:'+titleKey(name))?.cover), recover, stop:()=>{ retrySaved = null; resetDetail(); }, back:()=>{ if (!selected) return false; leaveDetail(); return true; }};
+    return {show, art:name=>safePoster(auto.get('t:'+titleKey(name))?.cover),
+      genres:name=>auto.get('t:'+titleKey(name))?.genres,
+      recover, stop:()=>{ retrySaved = null; resetDetail(); }, back:()=>{ if (!selected) return false; leaveDetail(); return true; }};
   }
   // The desktop layout reuses the real filters and searches. There is one
   // state per library, including when the window crosses the compact breakpoint.
@@ -3064,6 +3339,7 @@
     library:'M4 4v16M9 4v16M14 4l5 16',
     all:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
     seen:'M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2',
+    latest:'M12 3v18M3 12h18M5.6 5.6l12.8 12.8m0-12.8L5.6 18.4',
     like:'M12 21 3.8 13A5.6 5.6 0 0 1 12 5.4 5.6 5.6 0 0 1 20.2 13Z',
     save:'M6 3h12v18l-6-4-6 4z',
     list:'M4 6h.1M8 6h12M4 12h.1M8 12h12M4 18h.1M8 18h12',
